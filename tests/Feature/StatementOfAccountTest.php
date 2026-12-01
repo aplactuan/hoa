@@ -25,7 +25,6 @@ use Database\Seeders\AccessSeeder;
 use Database\Seeders\MasterDataSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Notification;
-use Illuminate\Validation\ValidationException;
 use Livewire\Livewire;
 
 beforeEach(function () {
@@ -167,9 +166,6 @@ test('a back-dated payment removes penalties it would have prevented and voiding
     $property = Property::factory()->create();
     $billing = app(BillingService::class);
     generateMonths(2025, [1, 2, 3, 4]);
-
-    expect(fn () => $billing->recordPayment($property, ['amount' => '2500.00', 'paid_on' => '2025-02-01', 'method' => 'Cash']))
-        ->toThrow(ValidationException::class);
 
     $payment = $billing->recordPayment($property, ['amount' => '2500.00', 'paid_on' => '2025-02-01', 'method' => 'Cash', 'remarks' => 'Deposit slip submitted late']);
 

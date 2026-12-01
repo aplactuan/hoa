@@ -14,8 +14,10 @@ use Illuminate\Support\Carbon;
 /**
  * @property Carbon $paid_on
  * @property string $amount
+ * @property int|null $owner_id
+ * @property-read Owner|null $owner
  */
-#[Fillable(['code', 'property_id', 'or_no', 'paid_on', 'amount', 'method', 'reference_no', 'status', 'remarks', 'void_reason', 'received_by', 'void_requested_by', 'voided_by'])]
+#[Fillable(['code', 'property_id', 'owner_id', 'or_no', 'paid_on', 'amount', 'method', 'reference_no', 'status', 'remarks', 'void_reason', 'received_by', 'void_requested_by', 'voided_by'])]
 class Payment extends Model
 {
     /** @use HasFactory<PaymentFactory> */
@@ -32,6 +34,16 @@ class Payment extends Model
     public function property(): BelongsTo
     {
         return $this->belongsTo(Property::class);
+    }
+
+    /**
+     * The owner who made the payment.
+     *
+     * @return BelongsTo<Owner, $this>
+     */
+    public function owner(): BelongsTo
+    {
+        return $this->belongsTo(Owner::class);
     }
 
     /**

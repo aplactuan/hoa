@@ -33,6 +33,31 @@ class OwnerAccounts
     }
 
     /**
+     * One entry per account that has a current owner: the owner of its billing property and the codes of every property it covers.
+     *
+     * @return list<array{owner: Owner, property_codes: list<string>}> ordered by owner name
+     */
+    public function payers(): array
+    {
+        $groups = $this->allGroups();
+        $properties = Property::query()
+            ->whereKey(array_merge(...array_values($groups)))
+            ->with('currentOwner')
+            ->get(['id', 'code', 'current_owner_id'])
+            ->keyBy('id');
+
+        return collect($groups)
+            ->map(fn (array $propertyIds): array => [
+                'owner' => $properties->get($propertyIds[0])?->currentOwner,
+                'property_codes' => array_values(array_map(fn (int $id): string => $properties->get($id)->code, $propertyIds)),
+            ])
+            ->filter(fn (array $payer): bool => $payer['owner'] !== null)
+            ->sortBy(fn (array $payer): string => mb_strtolower($payer['owner']->name))
+            ->values()
+            ->all();
+    }
+
+    /**
      * @return Collection<int, Property>
      */
     public function groupProperties(Property $property): Collection

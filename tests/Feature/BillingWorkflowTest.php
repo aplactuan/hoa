@@ -1,13 +1,17 @@
 <?php
 
+use App\Actions\LinkOwnerUser;
 use App\Enums\RoleName;
 use App\Models\DuesStatement;
 use App\Models\MonthlyFeeRate;
+use App\Models\Owner;
+use App\Models\Payment;
 use App\Models\Property;
 use App\Models\Setting;
 use App\Models\User;
 use App\Services\AccountService;
 use App\Services\BillingService;
+use App\Services\PropertyRegistry;
 use Database\Seeders\AccessSeeder;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
@@ -81,23 +85,117 @@ test('advance payment becomes credit and is applied to the next statement', func
         ->and(app(AccountService::class)->summary($property)['outstanding_cents'])->toBe(5000);
 });
 
-test('treasurer can record a payment through Livewire and office staff cannot', function () {
-    $this->seed(AccessSeeder::class);
-    $property = Property::factory()->create();
+function ownProperty(Property $property, string $name, string $startedOn = '2026-01-01'): Owner
+{
+    return app(PropertyRegistry::class)->transferOwnership($property, [
+        'name' => $name,
+        'ownership_type' => 'Sole Owner',
+        'started_on' => $startedOn,
+    ]);
+}
+
+function treasurer(): User
+{
     $treasurer = User::factory()->create();
     $treasurer->assignRole(RoleName::Treasurer);
+
+    return $treasurer;
+}
+
+test('treasurer can record a payment for a homeowner through Livewire and office staff cannot', function () {
+    $this->seed(AccessSeeder::class);
+    $property = Property::factory()->create();
+    $owner = ownProperty($property, 'Maria Santos');
     $staff = User::factory()->create();
     $staff->assignRole(RoleName::OfficeStaff);
 
-    Livewire::actingAs($treasurer)->test('pages::payments')
-        ->set('propertyId', (string) $property->id)
+    Livewire::actingAs(treasurer())->test('pages::payments')
+        ->set('ownerId', (string) $owner->id)
         ->set('amount', '250.00')
         ->set('paidOn', now()->toDateString())
         ->call('save')
         ->assertHasNoErrors();
 
-    expect($property->payments()->sole()->amount)->toBe('250.00');
+    $payment = $property->payments()->sole();
+    expect($payment->amount)->toBe('250.00')
+        ->and($payment->owner_id)->toBe($owner->id);
     Livewire::actingAs($staff)->test('pages::payments')->call('save')->assertForbidden();
+});
+
+test('a non-cash payment without a reference number and a back-dated payment without remarks are both posted', function () {
+    $this->seed(AccessSeeder::class);
+    $this->travelTo(Carbon::parse('2026-12-01'));
+    $owner = ownProperty(Property::factory()->create(), 'Maria Santos');
+
+    Livewire::actingAs(treasurer())->test('pages::payments')
+        ->set('ownerId', (string) $owner->id)
+        ->set('amount', '100.00')
+        ->set('method', 'Bank Transfer')
+        ->set('paidOn', '2026-06-01')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    $payment = Payment::query()->sole();
+    expect($payment->status)->toBe('Posted')
+        ->and($payment->reference_no)->toBeNull()
+        ->and($payment->remarks)->toBeNull();
+});
+
+test('the homeowner list shows one entry per account and records against the billing property', function () {
+    $this->seed(AccessSeeder::class);
+    $user = User::factory()->create();
+    $firstLot = Property::factory()->create();
+    $secondLot = Property::factory()->create();
+    $billingOwner = app(LinkOwnerUser::class)->handle($user, ownProperty($firstLot, 'Juan Dela Cruz'));
+    app(LinkOwnerUser::class)->handle($user, ownProperty($secondLot, 'Juan Dela Cruz'));
+    $firstNamesake = Property::factory()->create();
+    $secondNamesake = Property::factory()->create();
+    ownProperty($firstNamesake, 'Ana Reyes');
+    ownProperty($secondNamesake, 'Ana Reyes');
+    Property::factory()->create();
+
+    $component = Livewire::actingAs(treasurer())->test('pages::payments');
+
+    expect(array_column($component->instance()->payers, 'label'))->toBe([
+        'Ana Reyes ('.$firstNamesake->code.')',
+        'Ana Reyes ('.$secondNamesake->code.')',
+        'Juan Dela Cruz',
+    ]);
+
+    $component->set('ownerId', (string) $billingOwner->id)
+        ->set('amount', '100.00')
+        ->call('save')
+        ->assertHasNoErrors();
+
+    expect($firstLot->payments()->sole()->owner_id)->toBe($billingOwner->id)
+        ->and($secondLot->payments()->exists())->toBeFalse();
+});
+
+test('a payment cannot be recorded for a former owner', function () {
+    $this->seed(AccessSeeder::class);
+    $property = Property::factory()->create();
+    $formerOwner = ownProperty($property, 'Maria Santos', '2025-01-01');
+    ownProperty($property, 'Pedro Cruz');
+
+    Livewire::actingAs(treasurer())->test('pages::payments')
+        ->set('ownerId', (string) $formerOwner->id)
+        ->set('amount', '100.00')
+        ->call('save')
+        ->assertHasErrors(['ownerId' => 'exists']);
+
+    expect(Payment::query()->exists())->toBeFalse();
+});
+
+test('payments list who paid even after the property changes hands', function () {
+    $this->seed(AccessSeeder::class);
+    $property = Property::factory()->create();
+    ownProperty($property, 'Maria Santos');
+    $payment = app(BillingService::class)->recordPayment($property, ['amount' => '100.00', 'method' => 'Cash', 'paid_on' => now()->toDateString()]);
+    ownProperty($property, 'Pedro Cruz', now()->toDateString());
+
+    Livewire::actingAs(treasurer())->test('pages::payments')
+        ->assertSeeHtmlInOrder([$payment->or_no.'</a></td>', '<td class="p-3">Maria Santos</td>'])
+        ->assertDontSeeHtml('<td class="p-3">Pedro Cruz</td>');
 });
 
 test('a security guard cannot load billing screens', function () {

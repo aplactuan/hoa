@@ -181,19 +181,12 @@ class BillingService
             throw ValidationException::withMessages(['amount' => 'Payment amount must be positive and the date cannot be in the future.']);
         }
 
-        if ($attributes['method'] !== 'Cash' && empty($attributes['reference_no'])) {
-            throw ValidationException::withMessages(['reference_no' => 'A reference number is required for non-cash payments.']);
-        }
-
-        if ($attributes['paid_on'] < now()->subDays(30)->toDateString() && blank($attributes['remarks'] ?? null)) {
-            throw ValidationException::withMessages(['remarks' => 'Explain why a payment made more than 30 days ago is only being recorded now.']);
-        }
-
         return DB::transaction(function () use ($property, $attributes, $userId, $amount): Payment {
-            Property::query()->lockForUpdate()->findOrFail($property->id);
+            $lockedProperty = Property::query()->lockForUpdate()->findOrFail($property->id);
 
             $payment = $property->payments()->create([
                 'code' => $this->codes->next('payment'),
+                'owner_id' => $lockedProperty->current_owner_id,
                 'or_no' => $this->codes->next('official_receipt'),
                 'paid_on' => $attributes['paid_on'],
                 'amount' => BillingMath::decimal($amount),

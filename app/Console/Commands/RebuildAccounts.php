@@ -76,6 +76,8 @@ class RebuildAccounts extends Command
         $this->table(['', $dryRun ? 'Would change' : 'Changed'], [
             ['Statements created', $summary['statements_created']],
             ['Statements repriced', $summary['statements_repriced']],
+            ['Landowner months wiped', $summary['landowner_months_wiped']],
+            ['Landowner dues removed', '₱'.number_format($summary['landowner_dues_removed_cents'] / 100, 2)],
             ['Membership fees created', $summary['membership_fees_created']],
             ['Membership fees updated', $summary['membership_fees_updated']],
             ['Accounts recalculated', $summary['accounts_recalculated']],

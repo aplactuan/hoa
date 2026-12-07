@@ -6,6 +6,7 @@ use App\Concerns\Auditable;
 use App\Concerns\HasAttachments;
 use Database\Factories\PropertyFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -45,7 +46,7 @@ class Property extends Model
 
     public function showsHousehold(): bool
     {
-        if ($this->propertyType?->name === 'Lot') {
+        if ($this->isLot()) {
             return false;
         }
 
@@ -58,7 +59,33 @@ class Property extends Model
 
     public function showsVehicles(): bool
     {
-        return $this->propertyType?->name !== 'Lot';
+        return ! $this->isLot();
+    }
+
+    /**
+     * Land without a house. The seeded and imported name is "Lot".
+     */
+    public function isLot(): bool
+    {
+        return $this->propertyType?->name === 'Lot';
+    }
+
+    /**
+     * Monthly dues are charged once per owner account. An account pays unless every
+     * property in it is a lot: that account is a landowner and is not charged.
+     * An owner who also holds a house, townhouse, or unclassified property still pays once.
+     *
+     * @param  Collection<int, self>  $properties
+     */
+    public static function chargesMonthlyDues(Collection $properties): bool
+    {
+        if ($properties->isEmpty()) {
+            return true;
+        }
+
+        $properties->loadMissing('propertyType');
+
+        return $properties->contains(fn (self $property): bool => ! $property->isLot());
     }
 
     protected function casts(): array

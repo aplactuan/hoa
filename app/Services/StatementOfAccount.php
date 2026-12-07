@@ -42,7 +42,7 @@ class StatementOfAccount
             ])->all(),
             'multiple_properties' => $properties->count() > 1,
             'member_since' => $memberSince === null ? null : CarbonImmutable::parse($memberSince)->toDateString(),
-            'rules' => $this->rules(),
+            'rules' => $this->rules(Property::chargesMonthlyDues($properties)),
         ]);
     }
 
@@ -59,7 +59,7 @@ class StatementOfAccount
     /**
      * @return list<string>
      */
-    private function rules(): array
+    private function rules(bool $chargesMonthlyDues): array
     {
         $settings = Setting::current();
         $monthlyDues = MonthlyFeeRate::amountFor(now()->year, now()->month);
@@ -69,7 +69,9 @@ class StatementOfAccount
             $rules[] = 'Membership fee '.self::peso(BillingMath::cents($settings->membership_fee)).' one time, no penalty';
         }
 
-        $rules[] = 'Monthly dues '.self::peso(BillingMath::cents($monthlyDues));
+        $rules[] = $chargesMonthlyDues
+            ? 'Monthly dues '.self::peso(BillingMath::cents($monthlyDues))
+            : 'Landowners are not charged monthly dues';
         $rules[] = 'Due on the '.$this->ordinal($settings->due_day).' of the following month';
         $rules[] = 'Payments go to dues first, penalties last';
 

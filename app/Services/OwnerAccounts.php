@@ -14,7 +14,8 @@ use Illuminate\Database\Eloquent\Collection;
  * An owner with a portal login is identified by their user account, so every property they
  * currently own is billed as one account. An owner without a login, or a property without a
  * current owner, is its own group. The lowest-id property in a group is the billing property:
- * the flat monthly fee is charged there once.
+ * the flat monthly fee is charged there once. A group whose properties are all lots is a
+ * landowner account and is not charged that fee.
  */
 class OwnerAccounts
 {

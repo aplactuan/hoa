@@ -37,6 +37,7 @@ class BillingService
 
     /**
      * Bill every property for a month. The flat monthly fee is charged once per owner, on the owner's billing property.
+     * Landowner accounts — those whose properties are all lots — are not charged. Statements already on file are not changed.
      */
     public function generatePeriod(int $year, int $month, ?int $userId = null): int
     {
@@ -78,6 +79,7 @@ class BillingService
     {
         $billingPropertyId = $properties->first()?->id;
         $enrollment = $this->enrollmentCovering($enrollments, $period->year, $period->month);
+        $chargesMonthlyDues = Property::chargesMonthlyDues($properties);
         $billed = DuesStatement::query()->whereIn('property_id', $properties->modelKeys())->where('billing_period_id', $period->id)->pluck('property_id')->all();
         $created = [];
 
@@ -86,7 +88,7 @@ class BillingService
                 continue;
             }
 
-            $regular = $property->id === $billingPropertyId ? BillingMath::cents($enrollment?->monthly_fee ?? $monthlyFee) : 0;
+            $regular = $this->regularDuesCents($chargesMonthlyDues, $billingPropertyId, $property->id, $enrollment, $monthlyFee);
 
             $created[] = $property->statements()->create([
                 'code' => $this->codes->next('statement', sprintf('%04d%02d', $period->year, $period->month)),
@@ -113,6 +115,7 @@ class BillingService
      * Bills any month from $from to now that has no statement yet, reprices the statements from $from on with today's
      * monthly fee and penalty rules, charges or reprices each member's one-time membership fee dated from their start of
      * ownership, then recalculates penalties and payment allocations. Running it again with the same rules changes nothing.
+     * Landowners are not charged for months that did not already have dues. Monthly dues already recorded for them are kept.
      *
      * Each owner group is rebuilt and committed in its own transaction and recalculated once, so an interrupted run can
      * simply be started again.
@@ -341,6 +344,7 @@ class BillingService
     private function repriceStatements(EloquentCollection $properties, CarbonImmutable $from, Setting $settings, EloquentCollection $enrollments, array $monthlyFees): int
     {
         $billingPropertyId = $properties->first()?->id;
+        $chargesMonthlyDues = Property::chargesMonthlyDues($properties);
         $statements = DuesStatement::query()
             ->whereIn('property_id', $properties->modelKeys())
             ->whereHas('billingPeriod', fn (Builder $query) => $query
@@ -353,9 +357,14 @@ class BillingService
         foreach ($statements as $statement) {
             $year = $statement->billingPeriod->year;
             $month = $statement->billingPeriod->month;
-            $regular = $statement->property_id === $billingPropertyId
-                ? BillingMath::cents($this->enrollmentCovering($enrollments, $year, $month)?->monthly_fee ?? $monthlyFees[$year.'-'.$month] ?? MonthlyFeeRate::amountFor($year, $month))
-                : 0;
+            $regular = $this->regularDuesCents(
+                $chargesMonthlyDues,
+                $billingPropertyId,
+                $statement->property_id,
+                $this->enrollmentCovering($enrollments, $year, $month),
+                $monthlyFees[$year.'-'.$month] ?? MonthlyFeeRate::amountFor($year, $month),
+                $statement->regular,
+            );
 
             $statement->fill([
                 'regular' => BillingMath::decimal($regular),
@@ -435,6 +444,25 @@ class BillingService
         $existing->save();
 
         return 'updated';
+    }
+
+    /**
+     * Regular monthly dues for one property in an owner group.
+     *
+     * Charged once, on the billing property. A landowner group is not charged on a new statement.
+     * When $existingRegular is given, dues already recorded for that landowner are left as they are.
+     */
+    private function regularDuesCents(bool $chargesMonthlyDues, ?int $billingPropertyId, int $propertyId, ?AdvancePaymentEnrollment $enrollment, string $monthlyFee, ?string $existingRegular = null): int
+    {
+        if (! $chargesMonthlyDues) {
+            return $existingRegular === null ? 0 : BillingMath::cents($existingRegular);
+        }
+
+        if ($propertyId !== $billingPropertyId) {
+            return 0;
+        }
+
+        return BillingMath::cents($enrollment?->monthly_fee ?? $monthlyFee);
     }
 
     private function dueOn(Setting $settings, int $year, int $month): string

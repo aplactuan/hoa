@@ -446,6 +446,7 @@ class AccountLedger
 
         $billingPropertyId = $properties->min('id');
         $memberSince = Owner::query()->whereIn('property_id', $properties->modelKeys())->where('status', 'Current')->min('started_on');
+        $chargesMonthlyDues = Property::chargesMonthlyDues($properties);
         $statuses = [];
 
         $promos = AdvancePaymentPromo::query()
@@ -459,6 +460,7 @@ class AccountLedger
             $eligible = $memberSince === null || CarbonImmutable::parse($memberSince)->toDateString() <= $promo->covers_from->endOfMonth()->toDateString();
             $lockedFee = AdvancePaymentEnrollment::query()->where('advance_payment_promo_id', $promo->id)->whereIn('property_id', $properties->modelKeys())->value('monthly_fee');
             $monthlyFee = BillingMath::cents((string) ($lockedFee ?? MonthlyFeeRate::amountFor($promo->covers_from->year, $promo->covers_from->month)));
+            $unbilledMonthlyFee = $chargesMonthlyDues ? $monthlyFee : 0;
 
             $billed = $charges->where('status', '!=', 'Waived')
                 ->filter(fn (Charge $charge): bool => $this->items[$this->key($charge)]['post_date'] <= $coversTo)
@@ -482,8 +484,8 @@ class AccountLedger
                     && $statement->billingPeriod->year === $month['year'] && $statement->billingPeriod->month === $month['month']);
 
                 if (! $generated) {
-                    $billed += $monthlyFee;
-                    $coveredDues += $monthlyFee;
+                    $billed += $unbilledMonthlyFee;
+                    $coveredDues += $unbilledMonthlyFee;
                 }
             }
 

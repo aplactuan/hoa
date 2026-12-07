@@ -73,6 +73,8 @@ Open **Statements**, enter the year and month, then select **Generate statements
 
 The starting settings are monthly dues of **₱10 per square meter of lot area**, due on the **15th**, with a **2% penalty on the carried balance**. An Administrator can change the configured rate, due day, penalty, and grace period in **Settings**. Check the current settings before explaining an amount to an owner.
 
+Owners whose properties are all **lots** are landowners and are not charged monthly dues. Dues already on their account stay there, including any unpaid balance. A person who also owns a house or townhouse is still charged the monthly fee once. Other charges, such as a special assessment or the membership fee, are unchanged.
+
 A Treasurer can request a credit adjustment to a statement with an amount and reason. An Administrator reviews and approves it. Posted statements are corrected through this workflow rather than by changing their original figures.
 
 ### Record a payment and print its receipt

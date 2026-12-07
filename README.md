@@ -31,7 +31,7 @@ It:
 
 1. Saves `--monthly-fee` as the monthly rate effective from `--from` (default `2025-01`). Use this instead of the Settings form, which refuses back-dated rates once statements exist.
 2. Generates statements for any month from `--from` to now that doesn't have one yet. Every owner is billed for every month, except landowners (accounts whose properties are all lots), who are not charged monthly dues.
-3. Reprices existing statements from `--from` onward with the current monthly fee, due day and penalty rules. Fees locked in by an advance-payment promo are kept. Monthly dues already recorded for a landowner are kept.
+3. Reprices existing statements from `--from` onward with the current monthly fee, due day and penalty rules. Fees locked in by an advance-payment promo are kept. For a landowner, unpaid monthly dues in that window are removed and their penalties drop to zero. A fully paid month is kept, receipt and all. A partly paid month is reduced to the amount already paid so the receipt stays on that month. The summary shows how many landowner months were wiped and the pesos removed. `--dry-run` prints the same summary and saves nothing.
 4. Charges each member's one-time membership fee, dated their start of ownership, or updates an existing one to the current amount. Waived fees are left alone.
 5. Recalculates penalties and payment allocations for every account.
 

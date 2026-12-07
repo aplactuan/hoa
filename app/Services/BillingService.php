@@ -88,7 +88,9 @@ class BillingService
                 continue;
             }
 
-            $regular = $this->regularDuesCents($chargesMonthlyDues, $billingPropertyId, $property->id, $enrollment, $monthlyFee);
+            $regular = $chargesMonthlyDues
+                ? $this->regularDuesCents($billingPropertyId, $property->id, $enrollment, $monthlyFee)
+                : 0;
 
             $created[] = $property->statements()->create([
                 'code' => $this->codes->next('statement', sprintf('%04d%02d', $period->year, $period->month)),
@@ -115,13 +117,15 @@ class BillingService
      * Bills any month from $from to now that has no statement yet, reprices the statements from $from on with today's
      * monthly fee and penalty rules, charges or reprices each member's one-time membership fee dated from their start of
      * ownership, then recalculates penalties and payment allocations. Running it again with the same rules changes nothing.
-     * Landowners are not charged for months that did not already have dues. Monthly dues already recorded for them are kept.
+     * Landowners are not charged for months that did not already have dues. Unpaid monthly dues already on their
+     * statements are removed, and the penalties on those months drop to zero. A fully paid month is left as it is.
+     * A partly paid month is reduced to the amount already paid, so the receipt stays on that month.
      *
      * Each owner group is rebuilt and committed in its own transaction and recalculated once, so an interrupted run can
      * simply be started again.
      *
      * @param  (Closure(int, int): void)|null  $progress  called with the number of owner groups done and the total
-     * @return array{statements_created: int, statements_repriced: int, membership_fees_created: int, membership_fees_updated: int, accounts_recalculated: int}
+     * @return array{statements_created: int, statements_repriced: int, membership_fees_created: int, membership_fees_updated: int, accounts_recalculated: int, landowner_months_wiped: int, landowner_dues_removed_cents: int}
      */
     public function rebuildAccounts(CarbonImmutable $from, ?string $monthlyFee = null, ?int $userId = null, ?Closure $progress = null): array
     {
@@ -145,7 +149,7 @@ class BillingService
 
         $settings = Setting::current();
         $groups = $this->owners->allGroups();
-        $totals = ['statements_created' => 0, 'statements_repriced' => 0, 'membership_fees_created' => 0, 'membership_fees_updated' => 0, 'accounts_recalculated' => 0];
+        $totals = ['statements_created' => 0, 'statements_repriced' => 0, 'membership_fees_created' => 0, 'membership_fees_updated' => 0, 'accounts_recalculated' => 0, 'landowner_months_wiped' => 0, 'landowner_dues_removed_cents' => 0];
         $progress?->__invoke(0, count($groups));
 
         foreach ($groups as $propertyIds) {
@@ -157,7 +161,10 @@ class BillingService
                     $totals['statements_created'] += count($this->billGroup($properties, $billing['period'], $settings, $billing['fee'], $enrollments, $userId));
                 }
 
-                $totals['statements_repriced'] += $this->repriceStatements($properties, $from, $settings, $enrollments, array_map(fn (array $billing): string => $billing['fee'], $periods));
+                $repriced = $this->repriceStatements($properties, $from, $settings, $enrollments, array_map(fn (array $billing): string => $billing['fee'], $periods));
+                $totals['statements_repriced'] += $repriced['repriced'];
+                $totals['landowner_months_wiped'] += $repriced['landowner_months_wiped'];
+                $totals['landowner_dues_removed_cents'] += $repriced['landowner_dues_removed_cents'];
 
                 $membership = $this->rebuildMembershipFee($properties, $settings, $userId);
 
@@ -340,8 +347,9 @@ class BillingService
      * @param  EloquentCollection<int, Property>  $properties  one owner group, ordered by id so the first is the billing property
      * @param  EloquentCollection<int, AdvancePaymentEnrollment>  $enrollments  the group's promo enrollments
      * @param  array<string, string>  $monthlyFees  monthly fee keyed by "year-month", looked up when missing
+     * @return array{repriced: int, landowner_months_wiped: int, landowner_dues_removed_cents: int}
      */
-    private function repriceStatements(EloquentCollection $properties, CarbonImmutable $from, Setting $settings, EloquentCollection $enrollments, array $monthlyFees): int
+    private function repriceStatements(EloquentCollection $properties, CarbonImmutable $from, Setting $settings, EloquentCollection $enrollments, array $monthlyFees): array
     {
         $billingPropertyId = $properties->first()?->id;
         $chargesMonthlyDues = Property::chargesMonthlyDues($properties);
@@ -350,21 +358,22 @@ class BillingService
             ->whereHas('billingPeriod', fn (Builder $query) => $query
                 ->where('year', '>', $from->year)
                 ->orWhere(fn (Builder $query) => $query->where('year', $from->year)->where('month', '>=', $from->month)))
-            ->with('billingPeriod')
+            ->with(['billingPeriod', 'adjustments', 'allocations.payment'])
             ->get();
-        $repriced = 0;
+        $result = ['repriced' => 0, 'landowner_months_wiped' => 0, 'landowner_dues_removed_cents' => 0];
 
         foreach ($statements as $statement) {
             $year = $statement->billingPeriod->year;
             $month = $statement->billingPeriod->month;
-            $regular = $this->regularDuesCents(
-                $chargesMonthlyDues,
-                $billingPropertyId,
-                $statement->property_id,
-                $this->enrollmentCovering($enrollments, $year, $month),
-                $monthlyFees[$year.'-'.$month] ?? MonthlyFeeRate::amountFor($year, $month),
-                $statement->regular,
-            );
+            $regular = $chargesMonthlyDues
+                ? $this->regularDuesCents($billingPropertyId, $statement->property_id, $this->enrollmentCovering($enrollments, $year, $month), $monthlyFees[$year.'-'.$month] ?? MonthlyFeeRate::amountFor($year, $month))
+                : $this->landownerRegularCents($statement);
+            $removed = BillingMath::cents($statement->regular) - $regular;
+
+            if (! $chargesMonthlyDues && $removed > 0) {
+                $result['landowner_months_wiped']++;
+                $result['landowner_dues_removed_cents'] += $removed;
+            }
 
             $statement->fill([
                 'regular' => BillingMath::decimal($regular),
@@ -376,11 +385,11 @@ class BillingService
 
             if ($statement->isDirty()) {
                 $statement->save();
-                $repriced++;
+                $result['repriced']++;
             }
         }
 
-        return $repriced;
+        return $result;
     }
 
     /**
@@ -447,22 +456,55 @@ class BillingService
     }
 
     /**
-     * Regular monthly dues for one property in an owner group.
+     * Regular monthly dues for one property in an owner group that pays them.
      *
-     * Charged once, on the billing property. A landowner group is not charged on a new statement.
-     * When $existingRegular is given, dues already recorded for that landowner are left as they are.
+     * Charged once, on the billing property.
      */
-    private function regularDuesCents(bool $chargesMonthlyDues, ?int $billingPropertyId, int $propertyId, ?AdvancePaymentEnrollment $enrollment, string $monthlyFee, ?string $existingRegular = null): int
+    private function regularDuesCents(?int $billingPropertyId, int $propertyId, ?AdvancePaymentEnrollment $enrollment, string $monthlyFee): int
     {
-        if (! $chargesMonthlyDues) {
-            return $existingRegular === null ? 0 : BillingMath::cents($existingRegular);
-        }
-
         if ($propertyId !== $billingPropertyId) {
             return 0;
         }
 
-        return BillingMath::cents($enrollment?->monthly_fee ?? $monthlyFee);
+        $fee = $enrollment === null ? $monthlyFee : $enrollment->monthly_fee;
+
+        return BillingMath::cents($fee);
+    }
+
+    /**
+     * Dues to keep on a landowner statement during a rebuild.
+     *
+     * A fully paid month keeps its amount. A fully unpaid month is cleared. A partly paid month is reduced
+     * to the principal already paid, which is the whole allocation until the dues themselves are covered,
+     * because payments settle dues before penalties. The following recalculation then drops penalties on a
+     * cleared month and does not move the receipt onto another charge.
+     */
+    private function landownerRegularCents(DuesStatement $statement): int
+    {
+        $regular = BillingMath::cents($statement->regular);
+        $special = BillingMath::cents($statement->special);
+        $adjustments = 0;
+
+        foreach ($statement->adjustments as $adjustment) {
+            if ($adjustment->status === 'Approved') {
+                $adjustments += BillingMath::cents($adjustment->amount);
+            }
+        }
+
+        $principal = max(0, $regular + $special - $adjustments);
+        $paid = 0;
+
+        foreach ($statement->allocations as $allocation) {
+            if ($allocation->payment !== null && $allocation->payment->status !== 'Voided') {
+                $paid += BillingMath::cents($allocation->amount);
+            }
+        }
+
+        if ($paid >= $principal) {
+            return $regular;
+        }
+
+        return max(0, $paid + $adjustments - $special);
     }
 
     private function dueOn(Setting $settings, int $year, int $month): string
